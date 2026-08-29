@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Regie – Multi-Kamera</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #0b0d10; color: #e8eaed;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    padding: 16px 20px; background: #14171b; border-bottom: 1px solid #22262c;
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  }
+  header h1 { font-size: 18px; margin: 0; }
+  .layout { display: flex; flex-wrap: wrap; gap: 20px; padding: 20px; }
+  .col { flex: 1 1 340px; }
+  .panel {
+    background: #14171b; border: 1px solid #22262c; border-radius: 14px; padding: 16px; margin-bottom: 16px;
+  }
+  .panel h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .05em; color: #9aa0a6; margin: 0 0 12px; }
+  .qr-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .qr-row img { background: #fff; border-radius: 10px; width: 140px; height: 140px; }
+  .link-box {
+    font-family: monospace; font-size: 13px; background: #0b0d10; border: 1px solid #2c313a;
+    padding: 8px 10px; border-radius: 8px; word-break: break-all; flex: 1;
+  }
+  button {
+    padding: 10px 14px; border-radius: 10px; border: none; font-size: 14px; font-weight: 600;
+    background: #23272e; color: #e8eaed; cursor: pointer;
+  }
+  button:hover { background: #2c313a; }
+  button.primary { background: #2d5bff; color: #fff; }
+  button.primary:hover { background: #244bd6; }
+  button.danger { background: #5b2323; color: #ffb4b4; }
+
+  .grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px;
+  }
+  .tile {
+    position: relative; border-radius: 12px; overflow: hidden; background: #000;
+    border: 2px solid #22262c; cursor: pointer; aspect-ratio: 16/9;
+  }
+  .tile.active { border-color: #2d5bff; }
+  .tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tile .label {
+    position: absolute; bottom: 0; left: 0; right: 0; padding: 6px 8px;
+    background: linear-gradient(transparent, rgba(0,0,0,.8)); font-size: 12px;
+  }
+  .tile .live-badge {
+    position: absolute; top: 6px; left: 6px; background: #ff3b30; color: #fff;
+    font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 5px; letter-spacing: .05em;
+  }
+  .empty { color: #6b7078; font-size: 13px; padding: 20px; text-align: center; }
+
+  .program-preview { width: 100%; border-radius: 12px; background: #000; aspect-ratio: 16/9; }
+  .replay-controls { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
+  .buffer-info { font-size: 12px; color: #9aa0a6; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Regie – Raum <span id="roomLabel"></span></h1>
+  <div id="recIndicator" class="buffer-info">● Replay-Puffer läuft</div>
+</header>
+
+<div class="layout">
+  <div class="col">
+    <div class="panel">
+      <h2>Kamera per QR-Code hinzufügen</h2>
+      <div class="qr-row">
+        <img id="senderQr" alt="QR-Code Kamera">
+        <div>
+          <div class="link-box" id="senderLink"></div>
+          <button id="copySenderLink" style="margin-top:8px;">Link kopieren</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Live-Output (zum Teilen)</h2>
+      <div class="qr-row">
+        <img id="buehneQr" alt="QR-Code Live-Output">
+        <div>
+          <div class="link-box" id="buehneLink"></div>
+          <button id="copyBuehneLink" style="margin-top:8px;">Link kopieren</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Angeschlossene Kameras</h2>
+      <div class="grid" id="grid"><div class="empty">Warte auf Kameras…</div></div>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="panel">
+      <h2>Programm-Ausgabe (das, was live zu sehen ist)</h2>
+      <canvas id="programCanvas" class="program-preview" width="1280" height="720"></canvas>
+      <div class="replay-controls">
+        <button class="primary" id="watchReplay">Replay ansehen (letzte 5 Min)</button>
+        <button id="downloadReplay">Replay herunterladen</button>
+        <span class="buffer-info" id="bufferInfo">Puffer: 0:00</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/config.js"></script>
+<script>
+const params = new URLSearchParams(location.search);
+let room = params.get('room');
+
+async function ensureRoom() {
+  if (!room) {
+    const res = await fetch('/new-room');
+    const data = await res.json();
+    room = data.room;
+    const url = new URL(location.href);
+    url.searchParams.set('room', room);
+    history.replaceState(null, '', url);
+  }
+  document.getElementById('roomLabel').textContent = room;
+}
+
+function fullUrl(path) {
+  return `${location.origin}${path}?room=${room}`;
+}
+
+async function renderQr(imgId, linkId, url) {
+  document.getElementById(linkId).textContent = url;
+  const res = await fetch('/qr?url=' + encodeURIComponent(url));
+  const data = await res.json();
+  document.getElementById(imgId).src = data.dataUrl;
+}
+
+// --- WebSocket / Signaling ---
+let ws;
+const senderPCs = new Map();   // id -> { pc, videoEl, tileEl, audioSource, gainNode }
+const buehnePCs = new Map();   // id -> pc
+let activeId = null;
+
+function connectSignaling() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'join', role: 'regie', room, id: 'regie' }));
+  };
+
+  ws.onmessage = async (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'peers') {
+      syncSenders(msg.peers);
+    } else if (msg.type === 'answer' && msg.from) {
+      const pc = senderPCs.get(msg.from)?.pc || buehnePCs.get(msg.from);
+      if (pc) await pc.setRemoteDescription(msg.sdp);
+    } else if (msg.type === 'ice' && msg.candidate) {
+      const pc = senderPCs.get(msg.from)?.pc || buehnePCs.get(msg.from);
+      if (pc) { try { await pc.addIceCandidate(msg.candidate); } catch(e){} }
+    } else if (msg.type === 'buehne-joined') {
+      startBuehneConnection(msg.id);
+    }
+  };
+}
+
+function syncSenders(peers) {
+  const grid = document.getElementById('grid');
+  const currentIds = new Set(peers.map(p => p.id));
+
+  // Remove stale tiles
+  for (const [id, entry] of senderPCs) {
+    if (!currentIds.has(id)) {
+      entry.pc.close();
+      entry.tileEl.remove();
+      senderPCs.delete(id);
+      if (activeId === id) activeId = null;
+    }
+  }
+
+  // Add new tiles + connections
+  for (const p of peers) {
+    if (senderPCs.has(p.id)) continue;
+    createSenderConnection(p.id, p.name);
+  }
+
+  if (grid.children.length === 0 && senderPCs.size === 0) {
+    grid.innerHTML = '<div class="empty">Warte auf Kameras…</div>';
+  } else {
+    const emptyMsg = grid.querySelector('.empty');
+    if (emptyMsg) emptyMsg.remove();
+  }
+}
+
+function createSenderConnection(id, name) {
+  const grid = document.getElementById('grid');
+  const emptyMsg = grid.querySelector('.empty');
+  if (emptyMsg) emptyMsg.remove();
+
+  const tile = document.createElement('div');
+  tile.className = 'tile';
+  tile.innerHTML = `
+    <span class="live-badge" style="display:none;">LIVE</span>
+    <video autoplay playsinline muted></video>
+    <div class="label">${name || id}</div>
+  `;
+  tile.addEventListener('click', () => setActive(id));
+  grid.appendChild(tile);
+  const videoEl = tile.querySelector('video');
+
+  const pc = new RTCPeerConnection({ iceServers: window.ICE_SERVERS });
+  pc.onicecandidate = (e) => {
+    if (e.candidate) {
+      ws.send(JSON.stringify({ type: 'ice', room, to: id, from: 'regie', candidate: e.candidate }));
+    }
+  };
+  pc.ontrack = (e) => {
+    videoEl.srcObject = e.streams[0];
+    setupAudioRouting(id, e.streams[0]);
+  };
+
+  senderPCs.set(id, { pc, videoEl, tileEl: tile, audioSource: null, gainNode: null });
+
+  (async () => {
+    const offer = await pc.createOffer({ offerToReceiveVideo: true, offerToReceiveAudio: true });
+    await pc.setLocalDescription(offer);
+    ws.send(JSON.stringify({ type: 'offer', room, to: id, from: 'regie', sdp: offer }));
+  })();
+}
+
+function setActive(id) {
+  activeId = id;
+  for (const [sid, entry] of senderPCs) {
+    entry.tileEl.classList.toggle('active', sid === id);
+    entry.tileEl.querySelector('.live-badge').style.display = sid === id ? 'block' : 'none';
+    if (entry.gainNode) entry.gainNode.gain.value = sid === id ? 1 : 0;
+  }
+}
+
+// --- Audio-Mixing: nur die aktive Kamera ist im Programm-Ton hörbar ---
+let audioCtx, audioDest;
+function ensureAudioContext() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    audioDest = audioCtx.createMediaStreamDestination();
+  }
+}
+function setupAudioRouting(id, stream) {
+  ensureAudioContext();
+  const entry = senderPCs.get(id);
+  if (!entry || stream.getAudioTracks().length === 0) return;
+  const source = audioCtx.createMediaStreamSource(stream);
+  const gain = audioCtx.createGain();
+  gain.gain.value = (activeId === id) ? 1 : 0;
+  source.connect(gain).connect(audioDest);
+  entry.audioSource = source;
+  entry.gainNode = gain;
+}
+
+// --- Programm-Canvas: zeichnet laufend die aktive Kamera ---
+const canvas = document.getElementById('programCanvas');
+const ctx = canvas.getContext('2d');
+function drawLoop() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const entry = activeId ? senderPCs.get(activeId) : null;
+  if (entry && entry.videoEl.readyState >= 2) {
+    const v = entry.videoEl;
+    const vRatio = v.videoWidth / v.videoHeight;
+    const cRatio = canvas.width / canvas.height;
+    let dw, dh, dx, dy;
+    if (vRatio > cRatio) { dh = canvas.height; dw = dh * vRatio; dx = (canvas.width - dw) / 2; dy = 0; }
+    else { dw = canvas.width; dh = dw / vRatio; dx = 0; dy = (canvas.height - dh) / 2; }
+    ctx.drawImage(v, dx, dy, dw, dh);
+  } else {
+    ctx.fillStyle = '#4b5058';
+    ctx.font = '28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Keine Kamera ausgewählt', canvas.width/2, canvas.height/2);
+  }
+  requestAnimationFrame(drawLoop);
+}
+
+// --- Programm-Stream (Video aus Canvas + gemischtes Audio) fuer Buehne + Replay ---
+let programStream;
+function buildProgramStream() {
+  ensureAudioContext();
+  const videoTrack = canvas.captureStream(30).getVideoTracks()[0];
+  programStream = new MediaStream([videoTrack, ...audioDest.stream.getAudioTracks()]);
+}
+
+// --- Bühne: neue Zuschauer bekommen den Programm-Stream via WebRTC ---
+function startBuehneConnection(id) {
+  const pc = new RTCPeerConnection({ iceServers: window.ICE_SERVERS });
+  programStream.getTracks().forEach(track => pc.addTrack(track, programStream));
+  pc.onicecandidate = (e) => {
+    if (e.candidate) {
+      ws.send(JSON.stringify({ type: 'ice', room, to: id, from: 'regie', candidate: e.candidate }));
+    }
+  };
+  buehnePCs.set(id, pc);
+  (async () => {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    ws.send(JSON.stringify({ type: 'offer', room, to: id, from: 'regie', sdp: offer }));
+  })();
+}
+
+// --- 5-Minuten-Replay-Puffer ---
+const REPLAY_MS = 5 * 60 * 1000;
+let replayChunks = []; // { t: timestamp, blob }
+let recorder;
+
+function startRecording() {
+  recorder = new MediaRecorder(programStream, { mimeType: 'video/webm;codecs=vp8,opus' });
+  recorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) {
+      replayChunks.push({ t: Date.now(), blob: e.data });
+      const cutoff = Date.now() - REPLAY_MS;
+      while (replayChunks.length && replayChunks[0].t < cutoff) replayChunks.shift();
+      const seconds = Math.min(REPLAY_MS, Date.now() - (replayChunks[0]?.t || Date.now())) / 1000;
+      const m = Math.floor(seconds / 60), s = Math.floor(seconds % 60);
+      document.getElementById('bufferInfo').textContent = `Puffer: ${m}:${String(s).padStart(2,'0')}`;
+    }
+  };
+  recorder.start(1000); // 1s-Häppchen
+}
+
+function getReplayBlob() {
+  return new Blob(replayChunks.map(c => c.blob), { type: 'video/webm' });
+}
+
+document.getElementById('watchReplay').addEventListener('click', () => {
+  const blob = getReplayBlob();
+  const url = URL.createObjectURL(blob);
+  window.open(url, '_blank');
+});
+document.getElementById('downloadReplay').addEventListener('click', () => {
+  const blob = getReplayBlob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `replay-${room}-${Date.now()}.webm`;
+  a.click();
+});
+
+document.getElementById('copySenderLink').addEventListener('click', () => {
+  navigator.clipboard.writeText(document.getElementById('senderLink').textContent);
+});
+document.getElementById('copyBuehneLink').addEventListener('click', () => {
+  navigator.clipboard.writeText(document.getElementById('buehneLink').textContent);
+});
+
+// --- Init ---
+(async () => {
+  await ensureRoom();
+  await renderQr('senderQr', 'senderLink', fullUrl('/sender.html'));
+  await renderQr('buehneQr', 'buehneLink', fullUrl('/buehne.html'));
+  connectSignaling();
+  drawLoop();
+  // Programm-Stream erst bauen, wenn Audio-Context existiert (nach erster Nutzerinteraktion
+  // ist AudioContext evtl. suspended – bei Bedarf resume()):
+  document.body.addEventListener('click', () => { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); }, { once: true });
+  ensureAudioContext();
+  buildProgramStream();
+  startRecording();
+})();
+</script>
+</body>
+</html>
